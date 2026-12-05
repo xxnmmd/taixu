@@ -2,7 +2,7 @@ name: Temp CI verify (custom_iteration)
 
 on:
   push:
-    branches: [ 'feature/dev-build-preflight' ]
+    branches: [ 'feature/dev-build-preflight', 'tmp-control' ]
   workflow_dispatch:
 
 jobs:
@@ -19,9 +19,15 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          # 'tools' 包已下线，必须显式指定 packages，与 taixudev-build.yml 保持一致
           packages: 'platform-tools'
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
       - name: Run feature:custom_iteration unit tests
-        run: ./gradlew :feature:custom_iteration:testDebugUnitTest --no-daemon --console=plain --stacktrace
+        run: ./gradlew :feature:custom_iteration:testDebugUnitTest --no-daemon --console=plain
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: feature/custom_iteration/build/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: warn
