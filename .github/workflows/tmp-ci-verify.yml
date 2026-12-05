@@ -1,0 +1,21 @@
+name: Temp CI verify (custom_iteration)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: custom_iteration unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+      - name: Run feature:custom_iteration unit tests
+        run: ./gradlew :feature:custom_iteration:testDebugUnitTest --no-daemon --console=plain --stacktrace
