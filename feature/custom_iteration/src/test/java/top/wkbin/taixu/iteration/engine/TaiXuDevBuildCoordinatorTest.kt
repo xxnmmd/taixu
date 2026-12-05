@@ -454,7 +454,10 @@ class TaiXuDevBuildCoordinatorTest {
 
     @Test
     fun `explicit fallback repository is used only when origin is missing`() = runTest {
-        val fake = FakeShellRunner().apply { seedNewRun("feature/x") }
+        val fake = FakeShellRunner().apply {
+            originResult = CommandResult(1, "", "error: No such remote 'origin'", 0)
+            seedNewRun("feature/x")
+        }
         val final = coordinator(fake, repo = "someowner/taixu").runFast()
 
         assertTrue(final is BuildStatus.Success)
@@ -489,7 +492,10 @@ class TaiXuDevBuildCoordinatorTest {
 
     @Test
     fun `custom repo is quoted on every gh command`() = runTest {
-        val fake = FakeShellRunner().apply { seedNewRun("feature/x") }
+        val fake = FakeShellRunner().apply {
+            originResult = CommandResult(1, "", "error: No such remote 'origin'", 0)
+            seedNewRun("feature/x")
+        }
         coordinator(fake, repo = "octo/demo").runFast()
 
         fake.commands.map { it.commandLine }.filter { it.startsWith("gh ") }.forEach { line ->
@@ -607,7 +613,10 @@ class TaiXuDevBuildCoordinatorTest {
 
     @Test
     fun `download and checksum use a fresh per-run directory`() = runTest {
-        val fake = FakeShellRunner().apply { seedNewRun("feature/x") }
+        val fake = FakeShellRunner().apply {
+            originResult = CommandResult(1, "", "error: No such remote 'origin'", 0)
+            seedNewRun("feature/x")
+        }
         val final = coordinator(fake).runFast()
 
         assertTrue(final is BuildStatus.Success)

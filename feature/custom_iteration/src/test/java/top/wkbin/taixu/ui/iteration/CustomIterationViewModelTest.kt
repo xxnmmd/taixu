@@ -82,8 +82,15 @@ class CustomIterationViewModelTest {
         val commands = mutableListOf<String>()
         val viewModel = viewModel { command ->
             commands += command.commandLine
-            if (command.commandLine.startsWith("gh run list")) gate.await()
-            CommandResult(1, "", "stop", 0)
+            when {
+                // origin 探测必须先成功，否则协调器会在 dispatch 之前失败关闭，测不到「并发触发被忽略」
+                command.commandLine.startsWith("git remote get-url") ->
+                    CommandResult(0, "https://github.com/someowner/taixu.git\n", "", 0)
+                else -> {
+                    if (command.commandLine.startsWith("gh run list")) gate.await()
+                    CommandResult(1, "", "stop", 0)
+                }
+            }
         }
 
         viewModel.startCloudBuild("main")
