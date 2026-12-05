@@ -44,7 +44,7 @@ class CustomIterationViewModelTest {
     }
 
     @Test
-    fun `blank branch is sent as main`() = runTest {
+    fun `blank branch normalises to main and missing origin fails closed`() = runTest {
         val commands = mutableListOf<String>()
         val viewModel = viewModel { command ->
             commands += command.commandLine
@@ -53,12 +53,10 @@ class CustomIterationViewModelTest {
 
         viewModel.startCloudBuild("   ")
 
-        // 首个命令是 origin 探测（此 fake 返回失败 → 回退官方仓库）
+        // 首个命令是 origin 探测；探测失败且未配置兜底仓库 → 失败关闭，绝不向官方仓库 dispatch
         assertEquals("git remote get-url origin", commands.first())
         val ghCommands = commands.filter { it.startsWith("gh ") }
-        assertTrue("expected a gh run list probe, got $ghCommands", ghCommands.isNotEmpty())
-        assertTrue(ghCommands.first().contains("--branch 'main'"))
-        assertTrue(ghCommands.first().contains("-R 'taixu-lab/taixu'"))
+        assertTrue("no gh command may run without a resolved fork: $ghCommands", ghCommands.isEmpty())
         assertTrue(viewModel.buildState.value is TaiXuDevBuildCoordinator.BuildStatus.Failed)
     }
 

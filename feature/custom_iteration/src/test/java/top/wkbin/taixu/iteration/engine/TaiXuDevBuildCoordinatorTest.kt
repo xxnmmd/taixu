@@ -36,8 +36,14 @@ class TaiXuDevBuildCoordinatorTest {
         var mkdirResult = CommandResult(0, "", "", 0)
         var checksumResult = CommandResult(0, "$SHA_OK  TaiXuDev-arm64-debug.apk", "", 0)
         var checksumFileResult = CommandResult(0, "$SHA_OK  output/TaiXuDev-arm64-debug.apk", "", 0)
-        /** `git remote get-url origin` 的结果；默认失败 → 走 fallbackRepo。 */
-        var originResult: CommandResult = CommandResult(1, "", "error: No such remote 'origin'", 0)
+        /**
+         * `git remote get-url origin` 的结果。
+         *
+         * 默认返回一个 Fork 地址：协调器已不再回退到官方仓库，流水线用例必须先有可解析的 Fork。
+         * 需要验证「origin 缺失」的用例自行改成非零退出。
+         */
+        var originResult: CommandResult =
+            CommandResult(0, "https://github.com/someowner/taixu.git\n", "", 0)
 
         override suspend fun execute(command: ShellCommand): CommandResult {
             commands += command
@@ -379,7 +385,7 @@ class TaiXuDevBuildCoordinatorTest {
     }
 
     @Test
-    fun `every gh command targets taixu lab taixu`() = runTest {
+    fun `every gh command targets the resolved fork and never the official repo`() = runTest {
         val fake = FakeShellRunner().apply {
             seedNewRun("feature/x")
             runStatusResults += okJson("""{"status":"completed","conclusion":"failure"}""")
@@ -389,7 +395,8 @@ class TaiXuDevBuildCoordinatorTest {
         val ghCommands = fake.commands.map { it.commandLine }.filter { it.startsWith("gh ") }
         assertTrue(ghCommands.isNotEmpty())
         ghCommands.forEach { line ->
-            assertTrue(line, line.contains("-R 'taixu-lab/taixu'"))
+            assertTrue(line, line.contains("-R 'someowner/taixu'"))
+            assertTrue("must never dispatch the upstream repo: $line", !line.contains("taixu-lab/taixu"))
         }
     }
 
@@ -506,9 +513,11 @@ class TaiXuDevBuildCoordinatorTest {
     @Test
     fun `pipeline fails when run never registers`() = runTest {
         val fake = FakeShellRunner().apply {
+            originResult = CommandResult(1, "", "error: No such remote 'origin'", 0)
             repeat(4) { runListResults += okJson("[]") }
         }
-        val final = coordinator(fake).runFast()
+        // 显式兜底仓库：本用例验证的是「run 未注册」，不是仓库解析
+        val final = coordinator(fake, repo = "someowner/taixu").runFast()
 
         assertTrue(final is BuildStatus.Failed)
         assertTrue((final as BuildStatus.Failed).error.contains("未能获取构建 run"))
@@ -517,9 +526,10 @@ class TaiXuDevBuildCoordinatorTest {
     @Test
     fun `unparseable baseline list does not dispatch`() = runTest {
         val fake = FakeShellRunner().apply {
+            originResult = CommandResult(1, "", "error: No such remote 'origin'", 0)
             runListResults += okJson("not-json")
         }
-        val final = coordinator(fake).runFast()
+        val final = coordinator(fake, repo = "someowner/taixu").runFast()
 
         assertTrue(final is BuildStatus.Failed)
         assertTrue((final as BuildStatus.Failed).error.contains("无法解析已有构建记录"))
