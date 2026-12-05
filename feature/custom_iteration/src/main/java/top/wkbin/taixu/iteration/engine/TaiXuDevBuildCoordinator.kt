@@ -20,8 +20,14 @@ class TaiXuDevBuildCoordinator(
     private val shellRunner: ShellRunner,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     private val clock: () -> Long = { System.currentTimeMillis() },
-    /** 无法从工作区 `origin` 解析仓库时的兜底目标（默认官方仓库）。 */
-    private val fallbackRepo: String = TaiXuDevBuildCli.DEFAULT_REPO,
+    /**
+     * 无法从工作区 `origin` 解析仓库时的兜底目标。
+     *
+     * 默认关闭（null）：`origin` 缺失或不可解析时失败关闭。官方仓库 `taixu-lab/taixu` 只作为
+     * 源码上游存在，contributor 对其执行 `workflow_dispatch` 会被 GitHub 拒绝（403），
+     * 因此绝不能把「解析不到 Fork」静默降级成「向官方仓库触发构建」。
+     */
+    private val fallbackRepo: String? = null,
     /** 迭代工作区在沙盒内的路径，用于读取 `origin` remote。 */
     private val workspaceDir: String = TaiXuDevBuildCli.DEFAULT_WORKSPACE_DIR,
 ) {
@@ -74,7 +80,8 @@ class TaiXuDevBuildCoordinator(
         val repo = resolveRepo()
             ?: return BuildStatus.Failed(
                 "无法确定构建目标仓库：工作区 $workspaceDir 的 origin 既不是可解析的 GitHub 仓库" +
-                    "（需要 owner/name），也无法退回兜底仓库 $fallbackRepo。请先 Fork 并克隆到 $workspaceDir。",
+                    "（需要 owner/name），也没有配置兜底仓库。请先把 Fork 克隆到 $workspaceDir，" +
+                    "或显式指定兜底仓库；构建只会触发你自己的 Fork。",
             )
         TaiXuDevBuildCli.repoRejection(repo)?.let { return BuildStatus.Failed(it) }
 
@@ -172,8 +179,8 @@ class TaiXuDevBuildCoordinator(
     /**
      * 解析云端构建的目标仓库。
      *
-     * 优先级：工作区 `origin` 的 URL → [fallbackRepo]。
-     * - `git remote get-url origin` 非零退出（尚未克隆）→ 使用 [fallbackRepo]；
+     * 优先级：工作区 `origin` 的 URL → [fallbackRepo]（默认未配置）。
+     * - `git remote get-url origin` 非零退出（尚未克隆）→ 配置了 [fallbackRepo] 才使用，否则失败关闭；
      * - 读取成功但 URL 无法解析为 `owner/name` → 返回 null，调用方失败关闭，
      *   避免把不确定的仓库当成目标而触发无关仓库的 workflow。
      */
@@ -184,8 +191,9 @@ class TaiXuDevBuildCoordinator(
             timeoutMs = 30_000L,
         )
         if (!origin.isSuccess) {
-            val candidate = TaiXuDevBuildCli.effectiveRepo(null, fallbackRepo)
-            return candidate.takeIf { TaiXuDevBuildCli.repoRejection(it) == null }
+            // 未克隆：只有显式配置了兜底仓库才继续；默认失败关闭，绝不落到官方仓库
+            val fallback = fallbackRepo ?: return null
+            return fallback.trim().takeIf { TaiXuDevBuildCli.repoRejection(it) == null }
         }
         // 读取到 URL 但无法解析成 owner/name 时失败关闭，不回退
         return TaiXuDevBuildCli.parseGitHubSlug(origin.stdout)

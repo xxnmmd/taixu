@@ -15,10 +15,10 @@ import top.wkbin.taixu.ui.iteration.CustomIterationViewModel
 val featureCustomIterationModule = module {
     // CI 构建协调器：ShellRunner 绑定 LinuxRuntime 标准契约，在沙盒内执行 gh 命令。
     // 目标仓库不在此写死——协调器运行时从工作区 `origin` 解析（Fork 后自动指向主人账户）。
+    // 不配置 fallbackRepo：解析不到 Fork 时失败关闭，绝不向官方仓库 taixu-lab/taixu 触发构建。
     factory<TaiXuDevBuildCoordinator> {
         TaiXuDevBuildCoordinator(
             shellRunner = { command -> get<LinuxRuntime>().execute(command) },
-            fallbackRepo = TaiXuDevBuildCli.DEFAULT_REPO,
             workspaceDir = CustomIterationBootstrap.GUEST_WORKSPACE,
         )
     }

@@ -109,7 +109,7 @@ class TaiXuDevBuildCoordinatorTest {
     private fun coordinator(
         fake: FakeShellRunner,
         sleeps: MutableList<Long>? = null,
-        repo: String = TaiXuDevBuildCli.DEFAULT_REPO,
+        repo: String? = null,
     ) = TaiXuDevBuildCoordinator(
         shellRunner = fake,
         sleep = { delayMs -> sleeps?.add(delayMs) },
@@ -427,16 +427,35 @@ class TaiXuDevBuildCoordinatorTest {
     }
 
     @Test
-    fun `missing origin falls back to the official repository`() = runTest {
+    fun `missing origin fails closed instead of dispatching the official repo`() = runTest {
+        // 规范：禁止对 taixu-lab/taixu 执行 workflow_dispatch（contributor 会 403）。
+        // 因此 origin 缺失且未配置兜底仓库时必须失败关闭，且一条 gh 命令都不能发出。
         val fake = FakeShellRunner().apply { seedNewRun("feature/x") }
         val final = coordinator(fake).runFast()
 
-        assertTrue(final is BuildStatus.Success)
+        assertTrue(final is BuildStatus.Failed)
+        assertTrue(
+            "must explain the repo could not be resolved: ${(final as BuildStatus.Failed).error}",
+            final.error.contains("无法确定构建目标仓库"),
+        )
         assertTrue(fake.commands.any { it.commandLine == "git remote get-url origin" })
         assertTrue(
-            fake.commands.filter { it.commandLine.startsWith("gh ") }
-                .all { it.commandLine.contains("-R 'taixu-lab/taixu'") },
+            "no gh command may run without a resolved fork: ${fake.commands.map { it.commandLine }}",
+            fake.commands.none { it.commandLine.startsWith("gh ") },
         )
+    }
+
+    @Test
+    fun `explicit fallback repository is used only when origin is missing`() = runTest {
+        val fake = FakeShellRunner().apply { seedNewRun("feature/x") }
+        val final = coordinator(fake, repo = "someowner/taixu").runFast()
+
+        assertTrue(final is BuildStatus.Success)
+        assertTrue(
+            fake.commands.filter { it.commandLine.startsWith("gh ") }
+                .all { it.commandLine.contains("-R 'someowner/taixu'") },
+        )
+        assertTrue(fake.commands.none { it.commandLine.contains("-R 'taixu-lab/taixu'") })
     }
 
     @Test
