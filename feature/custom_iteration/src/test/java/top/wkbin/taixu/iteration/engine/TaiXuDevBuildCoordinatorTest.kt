@@ -437,7 +437,10 @@ class TaiXuDevBuildCoordinatorTest {
     fun `missing origin fails closed instead of dispatching the official repo`() = runTest {
         // 规范：禁止对 taixu-lab/taixu 执行 workflow_dispatch（contributor 会 403）。
         // 因此 origin 缺失且未配置兜底仓库时必须失败关闭，且一条 gh 命令都不能发出。
-        val fake = FakeShellRunner().apply { seedNewRun("feature/x") }
+        val fake = FakeShellRunner().apply {
+            originResult = CommandResult(1, "", "error: No such remote 'origin'", 0)
+            seedNewRun("feature/x")
+        }
         val final = coordinator(fake).runFast()
 
         assertTrue(final is BuildStatus.Failed)
@@ -613,10 +616,7 @@ class TaiXuDevBuildCoordinatorTest {
 
     @Test
     fun `download and checksum use a fresh per-run directory`() = runTest {
-        val fake = FakeShellRunner().apply {
-            originResult = CommandResult(1, "", "error: No such remote 'origin'", 0)
-            seedNewRun("feature/x")
-        }
+        val fake = FakeShellRunner().apply { seedNewRun("feature/x") }
         val final = coordinator(fake).runFast()
 
         assertTrue(final is BuildStatus.Success)
