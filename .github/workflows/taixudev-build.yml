@@ -98,3 +98,5 @@ jobs:
           files: output/*
           draft: false
           prerelease: true
+
+# TaiXuDev 预览构建：由自定义迭代流程触发（TAIXU_DEV_BUILD=1 → top.wkbin.taixu.dev / TaiXuDev）
