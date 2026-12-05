@@ -1,6 +1,8 @@
 name: Temp CI verify (custom_iteration)
 
 on:
+  push:
+    branches: [ 'feature/dev-build-preflight' ]
   workflow_dispatch:
 
 jobs:
