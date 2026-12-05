@@ -625,7 +625,7 @@ class TaiXuDevBuildCoordinatorTest {
         val lines = fake.commands.map { it.commandLine }
         assertEquals("rm -rf $quoted && mkdir -p $quoted", lines.single { it.startsWith("rm ") })
         assertEquals(
-            "gh run download 42 -n 'taixudev-apk' -D $quoted -R 'taixu-lab/taixu'",
+            "gh run download 42 -n 'taixudev-apk' -D $quoted -R 'someowner/taixu'",
             lines.single { it.startsWith("gh run download") },
         )
         assertEquals(runDir, fake.commands.single { it.commandLine.startsWith("sha256sum") }.workingDirectory)
