@@ -70,7 +70,8 @@ class TaiXuDevBuildCoordinator(
     ): BuildStatus {
         TaiXuDevBuildCli.branchRejection(branch)?.let { return BuildStatus.Failed(it) }
         TaiXuDevBuildCli.outputDirRejection(outputDir)?.let { return BuildStatus.Failed(it) }
-        TaiXuDevBuildCli.repoRejection(fallbackRepo)?.let { return BuildStatus.Failed(it) }
+        // 兜底仓库是可选的：配置了就必须合法，未配置（null）不参与校验
+        fallbackRepo?.let { TaiXuDevBuildCli.repoRejection(it)?.let { error -> return BuildStatus.Failed(error) } }
         ReleaseTagValidator.validate(releaseTag)?.let { return BuildStatus.Failed(it) }
         val normalizedBranch = branch.trim()
         val normalizedDir = outputDir.trim()
