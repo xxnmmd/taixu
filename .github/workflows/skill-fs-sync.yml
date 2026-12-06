@@ -20,9 +20,47 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
-
       - name: Run AgentSkill directory sync tests
         run: |
           chmod +x gradlew
           ./gradlew :core:database:testDebugUnitTest --no-daemon --console=plain \
             --tests 'top.wkbin.taixu.core.database.AgentSkillDirectorySyncTest'
+
+  build-apk:
+    name: Build arm64 Debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Build Debug APK
+        env:
+          TAIXU_DEV_BUILD: "1"
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: Collect APK
+        run: |
+          mkdir -p output
+          APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+          if [ -f "$APK_PATH" ]; then
+            cp "$APK_PATH" output/taixu-fs-sync-arm64-debug.apk
+            sha256sum output/taixu-fs-sync-arm64-debug.apk > output/taixu-fs-sync-arm64-debug.apk.sha256
+            echo "APK ready: $APK_PATH"
+          else
+            echo "No APK generated!" && exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: taixu-fs-sync-apk
+          path: output/*
+          retention-days: 7
