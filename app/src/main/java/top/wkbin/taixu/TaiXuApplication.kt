@@ -134,12 +134,14 @@ class TaiXuApplication : Application(), Configuration.Provider {
                         // attachments/skills 或工作区 skills 目录后，重启即可全部导入；
                         // 按 resourcePath 去重，重复扫描安全。
                         val pathManager = pathManagerLazy.value
-                        val imported = skillRepository.syncFromDirectories(
-                            AgentSkillRepository.standardScanRoots(
-                                attachmentsDir = pathManager.attachmentsDir,
-                                workspaceDir = pathManager.workspaceDir,
-                            )
+                        val scanRoots = AgentSkillRepository.standardScanRoots(
+                            attachmentsDir = pathManager.attachmentsDir,
+                            workspaceDir = pathManager.workspaceDir,
                         )
+                        // 技能列表订阅期间每 2 秒与磁盘对账：新增、删除、正文修改均自动生效，
+                        // 无需重启或手动刷新；数据库仍负责持久化技能 ID 与启停设置。
+                        skillRepository.configureScanRoots(scanRoots)
+                        val imported = skillRepository.syncFromDirectories(scanRoots)
                         if (imported.isNotEmpty()) {
                             Log.i(TAG, "Skill 目录自动发现并导入 ${imported.size} 个：${imported.joinToString { it.name }}")
                         }

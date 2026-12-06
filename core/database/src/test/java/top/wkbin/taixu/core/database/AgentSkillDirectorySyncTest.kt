@@ -4,6 +4,7 @@ import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -138,6 +139,69 @@ class AgentSkillDirectorySyncTest {
         repository.syncFromDirectories(listOf(SkillScanRoot(root, "/attachments/skills")))
 
         assertEquals(setOf("parent", "child"), customSkills().map { it.id }.toSet())
+    }
+
+    @Test
+    fun `deleted skill directory is removed from database on rescan`() = runBlocking {
+        val root = temporaryFolder.newFolder("skills")
+        val kept = prompt(root, "kept/SKILL.md", "kept").parentFile!!
+        val removed = prompt(root, "removed/SKILL.md", "removed").parentFile!!
+        repository.addCustom(skill("kept", kept))
+        repository.addCustom(skill("removed", removed))
+
+        // 用户从磁盘删除 removed 技能目录；重新扫描应把它从数据库移除。
+        assertTrue(removed.deleteRecursively())
+        assertTrue(repository.syncFromDirectories(listOf(SkillScanRoot(root, "/attachments/skills"))).isEmpty())
+
+        assertEquals(listOf("kept"), customSkills().map { it.id })
+        assertTrue(File(kept, "SKILL.md").isFile)
+    }
+
+    @Test
+    fun `skill whose prompt file vanished is removed but other roots are untouched`() = runBlocking {
+        val root = temporaryFolder.newFolder("skills")
+        val otherRoot = temporaryFolder.newFolder("other")
+        val stale = prompt(root, "stale/SKILL.md", "stale").parentFile!!
+        val outside = prompt(otherRoot, "outside/SKILL.md", "outside").parentFile!!
+        repository.addCustom(skill("stale", stale))
+        repository.addCustom(skill("outside", outside))
+
+        // 入口文件消失（目录还在）同样视为已删除。
+        assertTrue(File(stale, "SKILL.md").delete())
+        repository.syncFromDirectories(listOf(SkillScanRoot(root, "/attachments/skills")))
+
+        assertEquals(listOf("outside"), customSkills().map { it.id })
+    }
+
+    @Test
+    fun `rescan follows edited prompt while preserving id and enabled state`() = runBlocking {
+        val root = temporaryFolder.newFolder("skills")
+        val dir = prompt(root, "editable/SKILL.md", "before").parentFile!!
+        repository.addCustom(skill("custom_stable", dir).copy(isEnabled = false))
+
+        prompt(root, "editable/SKILL.md", "after")
+        repository.syncFromDirectories(listOf(SkillScanRoot(root, "/attachments/skills")))
+
+        val updated = customSkills().single()
+        assertEquals("custom_stable", updated.id)
+        assertEquals("after", updated.name)
+        assertFalse(updated.isEnabled)
+        assertTrue(updated.systemPrompt.contains("after"))
+    }
+
+    @Test
+    fun `configured roots keep live flow in sync with filesystem additions`() = runBlocking {
+        val root = temporaryFolder.newFolder("skills")
+        prompt(root, "first/SKILL.md", "first")
+        repository.configureScanRoots(listOf(SkillScanRoot(root, "/attachments/skills")))
+        assertEquals(setOf("first"), repository.allSkills.first().filterNot { it.isBuiltin }.map { it.name }.toSet())
+
+        // 不重启、不手动 sync：新增目录应在下一次 2 秒对账时出现在技能列表。
+        prompt(root, "second/SKILL.md", "second")
+        val names = withTimeout(6_000) {
+            repository.allSkills.first { list -> list.any { it.name == "second" } }
+        }.filterNot { it.isBuiltin }.map { it.name }.toSet()
+        assertEquals(setOf("first", "second"), names)
     }
 
     @Test

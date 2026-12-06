@@ -1,0 +1,28 @@
+name: Skill FS Sync Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ skill-fs-sync ]
+
+jobs:
+  unit-test:
+    name: Verify filesystem-following skill discovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Run AgentSkill directory sync tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :core:database:testDebugUnitTest --no-daemon --console=plain \
+            --tests 'top.wkbin.taixu.core.database.AgentSkillDirectorySyncTest'

@@ -6,8 +6,13 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,13 +60,32 @@ data class SkillScanRoot(
     val guestPrefix: String,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AgentSkillRepository(
     private val dao: AgentSkillDao,
 ) {
-    val allSkills: Flow<List<AgentSkill>> = dao.observeAll().map { rows -> rows.map(AgentSkillEntity::toModel) }
+    // 数据库只保存设置（ID/启停）与最后一份目录快照；已配置扫描根时，每次订阅重新对账磁盘，
+    // 并在技能列表存续期间定时跟随文件变化。未配置根（如早期启动阶段）退回数据库快照。
+    private val scanRoots = MutableStateFlow<List<SkillScanRoot>>(emptyList())
+    private val directorySyncMutex = Mutex()
+    val allSkills: Flow<List<AgentSkill>> = scanRoots.flatMapLatest { roots ->
+        if (roots.isEmpty()) {
+            dao.observeAll().map { rows -> rows.map(AgentSkillEntity::toModel) }
+        } else {
+            flow {
+                while (true) {
+                    syncFromDirectories(roots)
+                    emit(dao.observeAll().first().map(AgentSkillEntity::toModel))
+                    delay(DIRECTORY_REFRESH_INTERVAL_MS)
+                }
+            }
+        }
+    }
     val activeSkills: Flow<List<AgentSkill>> = allSkills.map { skills -> skills.filter { it.isEnabled } }
 
-    private val directorySyncMutex = Mutex()
+    fun configureScanRoots(roots: List<SkillScanRoot>) {
+        scanRoots.value = roots
+    }
 
     suspend fun ensureInitialized() {
         dao.insertAll(BuiltinSkills.presets.map(AgentSkill::toEntity))
@@ -97,22 +121,48 @@ class AgentSkillRepository(
     suspend fun syncFromDirectories(roots: List<SkillScanRoot>): List<AgentSkill> = directorySyncMutex.withLock {
         ensureInitialized()
         val existing = dao.observeAll().first()
-        val knownPaths = existing.mapNotNull { it.resourcePath?.takeIf(String::isNotBlank) }
-            .mapTo(mutableSetOf()) { stored ->
-                runCatching { File(stored).canonicalPath }.getOrDefault(stored)
-            }
-        val imported = mutableListOf<AgentSkill>()
-        // 重叠扫描根也按父包优先处理；已有 ZIP 包的包装目录同样作为资源边界。
-        roots.flatMap { root -> SkillDirectoryDiscovery.discover(root.hostDir).map { root to it } }
-            .sortedBy { (_, prompt) -> prompt.canonicalFile.toPath().nameCount }
-            .forEach { (root, promptFile) ->
-                val dir = promptFile.parentFile ?: return@forEach
-                val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: return@forEach
-                if (knownPaths.any { canonical == it || isNestedPath(canonical, it) && File(it).isDirectory }) return@forEach
+        val existingByPath = existing.filterNot { it.isBuiltin }
+            .mapNotNull { skill ->
+                skill.resourcePath?.takeIf(String::isNotBlank)?.let { path ->
+                    runCatching { File(path).canonicalPath }.getOrDefault(path) to skill
+                }
+            }.toMap().toMutableMap()
+        val discovered = roots.flatMap { root ->
+            SkillDirectoryDiscovery.discover(root.hostDir).map { prompt ->
+                val dir = prompt.parentFile
+                val canonical = dir.canonicalPath
                 val relative = dir.relativeTo(root.hostDir).invariantSeparatorsPath
                 val guestPath = root.guestPrefix.trimEnd('/') + if (relative.isEmpty()) "" else "/$relative"
-                registerDir(dir, promptFile, guestPath, knownPaths, imported)
+                DiscoveredSkill(dir, prompt, canonical, guestPath)
             }
+        }.distinctBy { it.canonical }.sortedBy { it.dir.canonicalFile.toPath().nameCount }
+        val discoveredPaths = discovered.mapTo(mutableSetOf()) { it.canonical }
+        val imported = mutableListOf<AgentSkill>()
+
+        discovered.forEach { item ->
+            val stored = existingByPath[item.canonical]
+            if (stored != null) {
+                // 内容/名称/描述随文件更新，但保留原 ID 与启停设置，避免每次轮询生成新技能。
+                val markdown = runCatching { item.prompt.readText().trim() }.getOrNull()
+                if (!markdown.isNullOrBlank()) {
+                    val metadata = parseFrontmatter(markdown)
+                    val updated = stored.toModel().copy(
+                        name = metadata["name"]?.let(::normalizeSkillName)
+                            ?: markdown.lineSequence().firstOrNull { it.startsWith("# ") }?.removePrefix("# ").orEmpty()
+                                .ifBlank { item.dir.name },
+                        description = metadata["description"]?.takeIf { it.isNotBlank() }
+                            ?.take(MAX_DESCRIPTION_CHARS) ?: "从目录自动发现的 Skill",
+                        systemPrompt = promptSuffix(markdown, item.guestPath),
+                    )
+                    if (updated.toEntity() != stored) dao.upsert(updated.toEntity())
+                }
+                return@forEach
+            }
+            // 已注册的父包/旧 ZIP 包装目录拥有整棵资源树，不再把子资源提升为独立技能。
+            if (existingByPath.keys.any { isNestedPath(item.canonical, it) }) return@forEach
+            registerDir(item, existingByPath, imported)
+        }
+
         val scannedPaths = roots.map { it.hostDir.canonicalPath }
         val collapsedRoots = roots.flatMap { root ->
             SkillDirectoryDiscovery.AUTO_COLLAPSED_COLLECTIONS.mapNotNull { name ->
@@ -120,43 +170,61 @@ class AgentSkillRepository(
             }
         }
         existing.filterNot { it.isBuiltin }.forEach { skill ->
-            val path = skill.resourcePath?.let { File(it).canonicalPath } ?: return@forEach
-            // 插件技能集合（如 android-skills）整树不入库；清理历史误注册的平铺子技能。
+            val path = skill.resourcePath?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+                ?: return@forEach
+            // 只跟随本次扫描根；扫描根外的手动 ZIP 包等记录保持不动。
+            if (scannedPaths.none { path == it || isNestedPath(path, it) }) return@forEach
             if (collapsedRoots.any { path == it || isNestedPath(path, it) }) {
                 dao.deleteCustom(skill.id)
                 return@forEach
             }
-            if (scannedPaths.any { path == it || isNestedPath(path, it) } &&
-                knownPaths.any { isNestedPath(path, it) && File(it).isDirectory }
-            ) {
+            // 顶层或子资源只要磁盘入口仍在就保留；由父包拥有的旧子记录仍清理。
+            val ownedByParent = existingByPath.keys.any {
+                it != path && isNestedPath(path, it) && File(it).isDirectory
+            }
+            val validPrompt = hasPromptEntry(File(path))
+            // 包装目录本身没有入口，但内部仍有被发现的主入口时，它是合法资源包边界。
+            val hasDiscoveredDescendant = discoveredPaths.any { it != path && isNestedPath(it, path) }
+            if (ownedByParent || !File(path).isDirectory || (!validPrompt && !hasDiscoveredDescendant)) {
                 dao.deleteCustom(skill.id)
             }
         }
         imported
     }
 
+    private data class DiscoveredSkill(val dir: File, val prompt: File, val canonical: String, val guestPath: String)
+
     private fun isNestedPath(path: String, parent: String) = path.startsWith(parent + File.separator)
 
-    private suspend fun registerDir(dir: File, promptFile: File, guestPath: String, knownPaths: MutableSet<String>, imported: MutableList<AgentSkill>) {
-        val markdown = runCatching { promptFile.readText().trim() }.getOrNull()
+    private suspend fun registerDir(
+        item: DiscoveredSkill,
+        existingByPath: MutableMap<String, AgentSkillEntity>,
+        imported: MutableList<AgentSkill>,
+    ) {
+        val markdown = runCatching { item.prompt.readText().trim() }.getOrNull()
         if (markdown.isNullOrBlank()) return
         val metadata = parseFrontmatter(markdown)
         val skill = AgentSkill(
             id = "custom_" + UUID.randomUUID().toString().take(8),
             name = metadata["name"]?.let(::normalizeSkillName)
                 ?: markdown.lineSequence().firstOrNull { it.startsWith("# ") }?.removePrefix("# ")?.trim()
-                ?: dir.name,
+                ?: item.dir.name,
             description = metadata["description"]?.takeIf { it.isNotBlank() }
                 ?.take(MAX_DESCRIPTION_CHARS) ?: "从目录自动发现的 Skill",
-            systemPrompt = markdown + "\n\n【Skill 资源目录】$guestPath\n如需执行该 Skill 附带的脚本，请先检查脚本内容与参数，再从此目录调用。",
+            systemPrompt = promptSuffix(markdown, item.guestPath),
             isBuiltin = false,
             category = "自定义",
-            resourcePath = dir.absolutePath,
+            resourcePath = item.dir.absolutePath,
         )
         dao.upsert(skill.toEntity())
-        knownPaths += runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+        existingByPath[item.canonical] = skill.toEntity()
         imported += skill
     }
+
+    private fun promptSuffix(markdown: String, guestPath: String) =
+        markdown + "\n\n【Skill 资源目录】$guestPath\n如需执行该 Skill 附带的脚本，请先检查脚本内容与参数，再从此目录调用。"
+
+    private fun hasPromptEntry(dir: File): Boolean = SkillDirectoryDiscovery.promptFile(dir) != null
 
     companion object {
         /** Skill 目录的提示词文件名（小写），供导入与扫描逻辑统一判定。 */
@@ -203,6 +271,7 @@ class AgentSkillRepository(
         private const val AGENT_SKILL_SCAN_DEPTH = 3
 
         private const val MAX_DESCRIPTION_CHARS = 1024
+        private const val DIRECTORY_REFRESH_INTERVAL_MS = 2_000L
 
         /** 从 SKILL.md 的 YAML frontmatter 中提取 name / description 等元数据。 */
         fun extractSkillMetadata(markdown: String, key: String): String? =
